@@ -13,7 +13,7 @@ ESP32 (MicroPython) o Simulador ──HTTP POST──▶ FastAPI ──▶ Supab
 | Carpeta | Contenido |
 |---|---|
 | `backend/` | API FastAPI, migración SQL, pruebas |
-| `frontend/` | Dashboard React 18 + Vite + Recharts |
+| `frontend/` | Panel React 18 + Vite + Recharts, con página «Quiénes somos» |
 | `simulator/` | Generador de lecturas ficticias (incluye episodios de vibración anómala) |
 | `firmware/` | Código MicroPython para la ESP32 con los 5 sensores de VECTRA |
 | `docs/` | Análisis del avance y de la actividad |
@@ -59,7 +59,8 @@ Para detener el simulador y usar la ESP32 real: `docker compose stop simulator`.
 | POST | `/api/v1/readings` | Una lectura `{device_code, sensor_type, value}` |
 | POST | `/api/v1/readings/batch` | Lote `{device_code, age_s?, readings:[{sensor_type, value}]}` (hasta 50) |
 | GET | `/api/v1/readings` | Últimas lecturas (`limit`, `device_code`, `sensor_type`) |
-| GET | `/api/v1/series` | Series para gráficas (`types=acc_x,acc_y`, `limit`) |
+| GET | `/api/v1/series` | Series para gráficas (`types=acc_x,acc_y`, `limit`, `since_s`) |
+| GET | `/api/v1/anomaly` | Estado del comportamiento (`normal`, `atencion`, `anomalia`, `aprendiendo`, `sin_datos`), puntaje y eventos de los últimos 15 min |
 | GET | `/api/v1/summary` | Última lectura de cada sensor |
 | GET | `/api/v1/devices` | Dispositivos con `online` (lectura en los últimos 15 s) |
 | POST | `/api/v1/trips` | Inicia un recorrido (cierra el abierto del dispositivo) |
@@ -95,6 +96,21 @@ DATABASE_URL=postgresql://... pytest -q tests
 
 Las pruebas crean dispositivos `TEST-*` y los borran al terminar, pero **mejor úsalas contra una base de desarrollo**, no la de datos reales.
 
+## Detección de anomalías y alertas
+
+Implementa el enfoque de la propuesta: *normalidad aprendida → desviación → alerta*.
+
+1. De cada lectura de la IMU se calculan la **vibración** (cuánto se aleja la aceleración total de 1 g) y el **giro** (magnitud de la velocidad angular).
+2. La **línea base** de cada dispositivo es la mediana y el percentil 95 de esas dos magnitudes, con sus lecturas anteriores a los últimos 30 s (se necesitan al menos 30; antes el estado es `aprendiendo`).
+3. El **puntaje** dice cuántas «desviaciones robustas» por encima de lo habitual está la lectura. Desde 4 es *desviación leve* (`atencion`) y desde 6 es *atípico* (`anomalia`).
+4. Al llegar un lote en vivo que supera el umbral, se escribe un `WARNING` que empieza con `ALERTA` en los logs (máximo uno por minuto por dispositivo). Los lotes reenviados tras una desconexión (`age_s` > 30) no alertan, pero sí aparecen como eventos.
+
+Umbrales configurables con `ANOMALY_Z_ATTENTION`, `ANOMALY_Z_ALERT` y `ANOMALY_MIN_BASELINE`.
+
+**Límites:** es un prototipo estadístico, no un modelo entrenado ni validado con recorridos reales. En datos normales *simulados* el puntaje ≥ 4 salió en ~0.04 % de las lecturas y ≥ 6 en 0 de 200 000, pero con un vehículo real (baches, frenados, curvas) hay que recalibrar los umbrales. Una anomalía indica un cambio, no una falla. El siguiente paso natural es reemplazarlo por un modelo (por ejemplo Isolation Forest) entrenado con recorridos reales.
+
+El simulador inyecta vibración anómala cada ~40 ciclos; con `INTERVAL_S=3` la primera aparece tras ~2 min, cuando ya hay línea base.
+
 ## Seguridad
 
 - `.env` y `firmware/config.py` están en `.gitignore`. Nunca subas `DATABASE_URL` ni contraseñas de Wi-Fi.
@@ -103,8 +119,8 @@ Las pruebas crean dispositivos `TEST-*` y los borran al terminar, pero **mejor �
 ## Qué está y qué no (estado honesto)
 
 **Verificado** (backend y dashboard, contra un PostgreSQL local):
-- 9 pruebas de la API pasan.
-- Simulador → API → base → dashboard, con gráficas, GPS, logs y estado ONLINE/OFFLINE.
+- 15 pruebas de la API pasan (incluye detección de anomalías y alertas).
+- Simulador → API → base → panel, con gráficas, GPS, logs, estado en línea, medidor de comportamiento y alertas.
 - `docker compose config` valida.
 
 **No verificado:**
@@ -115,7 +131,7 @@ Las pruebas crean dispositivos `TEST-*` y los borran al terminar, pero **mejor �
 **Pendiente del proyecto VECTRA:**
 - Pruebas dentro de un vehículo.
 - Calibración contra referencias.
-- Modelo de detección de anomalías y alertas (el simulador ya inyecta anomalías para probarlo).
+- Validar y calibrar el detector de anomalías con recorridos reales (hoy solo se probó con datos simulados).
 - El buffer sin conexión del firmware vive en RAM y se pierde si la placa se reinicia.
 
 Versión: `v1-unidad-iot`.

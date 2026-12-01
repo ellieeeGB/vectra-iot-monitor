@@ -17,6 +17,8 @@ from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
+from . import anomaly
+
 log = logging.getLogger("vectra")
 logging.basicConfig(level=logging.INFO)
 
@@ -146,6 +148,13 @@ def insert_readings(device_code: str, items: list[ReadingItem], age_s: float = 0
                     "values (%s, %s, %s, %s, %s)",
                     [(device_id, trip_id, i.sensor_type, i.value, recorded_at) for i in items],
                 )
+            if age_s <= anomaly.RECENT_S:  # solo datos en vivo; los reenviados tras desconexión no alertan
+                try:
+                    # Savepoint: un fallo del detector nunca debe perder las lecturas ya guardadas.
+                    with conn.transaction():
+                        anomaly.check_live(conn, device_id, device_code, {i.sensor_type: i.value for i in items})
+                except Exception:
+                    log.exception("Fallo en la detección de anomalías")
     except psycopg.Error as exc:
         log.error("Error de base de datos: %s", exc)
         raise HTTPException(status_code=503, detail="Base de datos no disponible")
@@ -202,8 +211,9 @@ def get_readings(
 @app.get("/api/v1/series")
 def get_series(
     types: str = Query(..., description="Tipos separados por coma, p. ej. acc_x,acc_y,acc_z"),
-    limit: int = Query(60, ge=1, le=500),
+    limit: int = Query(60, ge=1, le=1000),
     device_code: Optional[str] = None,
+    since_s: Optional[int] = Query(None, ge=10, le=86400, description="Solo las últimas N segundos"),
 ):
     wanted = [t for t in types.split(",") if t]
     unknown = [t for t in wanted if t not in RANGES]
@@ -219,8 +229,10 @@ def get_series(
                        from readings r join devices d on d.id = r.device_id
                        where r.sensor_type = any(%(types)s)
                          and (%(dc)s::text is null or d.device_code = %(dc)s)
+                         and (%(since)s::int is null
+                              or r.recorded_at >= now() - make_interval(secs => %(since)s))
                    ) x where rn <= %(limit)s order by recorded_at asc""",
-                {"types": wanted, "dc": device_code, "limit": limit},
+                {"types": wanted, "dc": device_code, "limit": limit, "since": since_s},
             ).fetchall()
     except psycopg.Error as exc:
         db_error(exc)
@@ -245,6 +257,19 @@ def get_summary(device_code: Optional[str] = None):
     except psycopg.Error as exc:
         db_error(exc)
     return {r["sensor_type"]: {"value": r["value"], "recorded_at": r["recorded_at"]} for r in rows}
+
+
+@app.get("/api/v1/anomaly")
+def get_anomaly(device_code: str = Query(..., min_length=1, max_length=64)):
+    """Estado de comportamiento (normal / atención / anomalía) y eventos de los últimos 15 min."""
+    try:
+        with db() as conn:
+            row = conn.execute("select id from devices where device_code = %s", (device_code,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Dispositivo no encontrado")
+            return anomaly.evaluate(conn, row["id"])
+    except psycopg.Error as exc:
+        db_error(exc)
 
 
 @app.get("/api/v1/devices")

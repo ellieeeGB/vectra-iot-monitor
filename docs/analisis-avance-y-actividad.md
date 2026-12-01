@@ -47,4 +47,4 @@ El documento *IoT Sensor Monitor* describe una práctica de Ingeniería de Softw
 2. Cargar el firmware en la ESP32 y comparar con el simulador.
 3. Montaje y recorridos en vehículo (usar `trips`).
 4. Calibrar IMU y temperatura contra referencias.
-5. Detección de anomalías sobre `readings` por recorrido (p. ej. Isolation Forest sobre ventanas de aceleración/giro) y alertas.
+5. Validar con recorridos reales el detector de anomalías incluido (línea base estadística, ver README) y, si hace falta, reemplazarlo por un modelo entrenado (p. ej. Isolation Forest sobre ventanas de aceleración/giro).

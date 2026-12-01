@@ -95,3 +95,67 @@ def test_trip_lifecycle_attaches_readings(dev):
     assert client.get(f"/api/v1/readings?device_code={dev}").json()[0]["trip_id"] is None
     trips = [x for x in client.get("/api/v1/trips").json() if x["id"] == t["id"]]
     assert trips[0]["readings"] == 1
+
+
+# ---------- detección de anomalías ----------
+def _imu(acc_x=0.0, acc_z=1.0, gyro_x=0.0):
+    return [
+        {"sensor_type": "acc_x", "value": acc_x}, {"sensor_type": "acc_y", "value": 0.0},
+        {"sensor_type": "acc_z", "value": acc_z}, {"sensor_type": "gyro_x", "value": gyro_x},
+        {"sensor_type": "gyro_y", "value": 0.0}, {"sensor_type": "gyro_z", "value": 0.0},
+    ]
+
+
+def _seed_baseline(dev, n=40):
+    """n lotes 'normales' fechados en el pasado (age_s > 30 s => no cuentan como en vivo)."""
+    for i in range(n):
+        body = {"device_code": dev, "age_s": 60 + i * 3,
+                "readings": _imu(acc_x=0.01 * (i % 5 - 2), acc_z=1.0 + 0.01 * (i % 3 - 1), gyro_x=0.5 * (i % 4 - 1.5))}
+        assert client.post("/api/v1/readings/batch", json=body).status_code == 201
+
+
+def test_anomaly_unknown_device_404():
+    assert client.get("/api/v1/anomaly?device_code=NO-EXISTE-XYZ").status_code == 404
+
+
+def test_anomaly_learning_until_enough_samples(dev):
+    _seed_baseline(dev, n=5)
+    client.post("/api/v1/readings/batch", json={"device_code": dev, "readings": _imu()})
+    a = client.get(f"/api/v1/anomaly?device_code={dev}").json()
+    assert a["status"] == "aprendiendo" and a["baseline"]["samples"] == 5 and a["score"] is None
+
+
+def test_normal_behaviour_is_not_flagged(dev):
+    _seed_baseline(dev)
+    client.post("/api/v1/readings/batch", json={"device_code": dev, "readings": _imu(acc_x=0.01, gyro_x=0.5)})
+    a = client.get(f"/api/v1/anomaly?device_code={dev}").json()
+    assert a["status"] == "normal" and a["events"] == []
+    logs = client.get("/api/v1/logs?limit=50").json()
+    assert not any(l["message"].startswith("ALERTA") and dev in l["message"] for l in logs)
+
+
+def test_anomalous_batch_raises_alert_once(dev):
+    _seed_baseline(dev)
+    for _ in range(2):  # el segundo cae dentro del enfriamiento: no duplica la alerta
+        client.post("/api/v1/readings/batch", json={"device_code": dev, "readings": _imu(acc_x=0.9, gyro_x=80)})
+    a = client.get(f"/api/v1/anomaly?device_code={dev}").json()
+    assert a["status"] == "anomalia" and a["score"] >= a["thresholds"]["alert"]
+    assert len(a["events"]) == 1 and a["events"][0]["level"] == "anomalia"
+    alerts = [l for l in client.get("/api/v1/logs?limit=100").json()
+              if l["message"].startswith("ALERTA") and dev in l["message"]]
+    assert len(alerts) == 1 and alerts[0]["level"] == "WARNING"
+
+
+def test_backfilled_anomaly_is_listed_but_does_not_alert(dev):
+    _seed_baseline(dev)
+    client.post("/api/v1/readings/batch", json={"device_code": dev, "age_s": 20 * 60, "readings": _imu(acc_x=0.9)})
+    client.post("/api/v1/readings/batch", json={"device_code": dev, "readings": _imu()})
+    logs = client.get("/api/v1/logs?limit=100").json()
+    assert not any(l["message"].startswith("ALERTA") and dev in l["message"] for l in logs)
+
+
+def test_series_since_s_filters_old_points(dev):
+    client.post("/api/v1/readings/batch", json={"device_code": dev, "age_s": 3000, "readings": [{"sensor_type": "acc_x", "value": 1}]})
+    client.post("/api/v1/readings/batch", json={"device_code": dev, "readings": [{"sensor_type": "acc_x", "value": 2}]})
+    s = client.get(f"/api/v1/series?types=acc_x&device_code={dev}&since_s=300").json()
+    assert [p["v"] for p in s["acc_x"]] == [2.0]
