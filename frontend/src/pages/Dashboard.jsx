@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Scatter, ScatterChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis, ZAxis } from "recharts";
 import { api, clock, dateTime, fmt } from "../api.js";
 import Gauge from "../components/Gauge.jsx";
 import TimeChart from "../components/TimeChart.jsx";
+import TrackMap from "../components/TrackMap.jsx";
 
 const REFRESH_MS = 3000;
 const TYPES = "temperature,distance,acc_x,acc_y,acc_z,gyro_x,gyro_y,gyro_z,lat,lon";
@@ -111,7 +111,7 @@ export default function Dashboard() {
   const gps = useMemo(() => {
     const lat = series.lat || [], lon = series.lon || [];
     const byT = new Map(lon.map((p) => [p.t, p.v]));
-    return lat.filter((p) => byT.has(p.t)).map((p) => ({ lat: p.v, lon: byT.get(p.t) }));
+    return lat.filter((p) => byT.has(p.t)).map((p) => ({ lat: p.v, lon: byT.get(p.t), ts: new Date(p.t).getTime() }));
   }, [series]);
 
   async function startTrip() {
@@ -240,24 +240,13 @@ export default function Dashboard() {
 
       <div className="grid">
         <section className="panel">
-          <div className="panel-head"><h3>Trayecto GPS</h3></div>
+          <div className="panel-head"><h3>Trayecto GPS</h3><span className="hint">últimos {WINDOWS.find((w) => w.s === windowS)?.label}</span></div>
           {gps.length === 0 ? <p className="empty">Sin posición GPS en este periodo.</p> : (
             <>
-              <ResponsiveContainer width="100%" height={220}>
-                <ScatterChart margin={{ top: 8, right: 14, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="2 4" stroke="#D6DADE" />
-                  <XAxis type="number" dataKey="lon" name="Longitud" domain={["auto", "auto"]}
-                    tick={{ fontSize: 11, fill: "#55606B" }} tickFormatter={(v) => v.toFixed(4)} />
-                  <YAxis type="number" dataKey="lat" name="Latitud" domain={["auto", "auto"]}
-                    tick={{ fontSize: 11, fill: "#55606B" }} tickFormatter={(v) => v.toFixed(4)} width={64} />
-                  <Tooltip />
-                  <ZAxis range={[22, 22]} />
-                  <Scatter data={gps} fill="#1E262E" line isAnimationActive={false} />
-                </ScatterChart>
-              </ResponsiveContainer>
+              <TrackMap points={gps} resetKey={device} />
               <a className="link" target="_blank" rel="noreferrer"
                 href={`https://www.google.com/maps?q=${gps[gps.length - 1].lat},${gps[gps.length - 1].lon}`}>
-                Ver la última posición en Google Maps
+                Abrir la última posición en Google Maps
               </a>
               <p className="note">Las coordenadas del GPS tienen dispersión: un cambio pequeño no prueba desplazamiento real.</p>
             </>

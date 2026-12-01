@@ -1,4 +1,5 @@
 import React from "react";
+import HeroSignal from "../components/HeroSignal.jsx";
 
 const TEAM = ["Patricia Botello", "Elliot González", "Diego Almaraz", "Ignacio Rodríguez"];
 
@@ -22,6 +23,7 @@ export default function About() {
   return (
     <>
       <section className="hero">
+        <div className="hero-text">
         <h1>
           De «el vehículo se siente diferente» a «los datos muestran una desviación»
         </h1>
@@ -31,6 +33,8 @@ export default function About() {
         </p>
         <div className="roadline" aria-hidden="true" />
         <p className="hero-meta">Vehicle Early-warning &amp; Contextual Telemetry Recognition Analytics</p>
+        </div>
+        <HeroSignal />
       </section>
 
       <section className="block">
