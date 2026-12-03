@@ -8,7 +8,7 @@ Método (simple y explicable, NO validado con datos reales de vehículo):
        - vibración = |  |a| - 1 g |   (cuánto se aleja la aceleración total de la gravedad)
        - giro      = |ω|              (magnitud de la velocidad angular, °/s)
   2. Línea base = mediana y percentil 95 de esas características, usando las lecturas del
-     mismo dispositivo anteriores a los últimos 30 s. Tolera hasta ~5 % de lecturas raras
+     mismo dispositivo de las últimas 12 h, anteriores a los últimos 30 s. Tolera hasta ~5 % de lecturas raras
      dentro de la propia base sin que se distorsione.
   3. Puntaje = qué tan por encima de lo habitual está la lectura, en "desviaciones
      robustas": (valor - mediana) / ((p95 - mediana) / 1.645). Se toma el mayor de las dos.
@@ -30,6 +30,7 @@ MIN_BASELINE = int(os.getenv("ANOMALY_MIN_BASELINE", "30"))  # muestras mínimas
 RECENT_S = 30            # ventana "actual" y margen que se excluye de la línea base
 EVENTS_WINDOW_S = 900    # eventos de los últimos 15 min
 EVENT_GAP_S = 10         # muestras atípicas separadas por <= 10 s son un mismo evento
+BASELINE_HOURS = int(os.getenv("ANOMALY_BASELINE_HOURS", "12"))  # solo se mira el historial reciente
 BASELINE_MAX = 3000      # muestras más recientes usadas como base
 BASELINE_TTL_S = 60      # la línea base se recalcula como máximo cada minuto
 ALERT_COOLDOWN_S = 60    # no repetir alertas del mismo dispositivo antes de esto
@@ -94,7 +95,7 @@ def get_baseline(conn, device_id: int) -> dict:
     if hit and now - hit[0] < BASELINE_TTL_S:
         return hit[1]
     until = datetime.now(timezone.utc) - timedelta(seconds=RECENT_S)
-    since = datetime(2000, 1, 1, tzinfo=timezone.utc)
+    since = datetime.now(timezone.utc) - timedelta(hours=BASELINE_HOURS)
     samples = _samples(conn, device_id, since, until, newest_first=True, limit=BASELINE_MAX)
     base = {"n": len(samples)}
     if len(samples) >= MIN_BASELINE:

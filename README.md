@@ -105,7 +105,9 @@ Implementa el enfoque de la propuesta: *normalidad aprendida → desviación →
 3. El **puntaje** dice cuántas «desviaciones robustas» por encima de lo habitual está la lectura. Desde 4 es *desviación leve* (`atencion`) y desde 6 es *atípico* (`anomalia`).
 4. Al llegar un lote en vivo que supera el umbral, se escribe un `WARNING` que empieza con `ALERTA` en los logs (máximo uno por minuto por dispositivo). Los lotes reenviados tras una desconexión (`age_s` > 30) no alertan, pero sí aparecen como eventos.
 
-Umbrales configurables con `ANOMALY_Z_ATTENTION`, `ANOMALY_Z_ALERT` y `ANOMALY_MIN_BASELINE`.
+Umbrales configurables con `ANOMALY_Z_ATTENTION`, `ANOMALY_Z_ALERT` y `ANOMALY_MIN_BASELINE`. La línea base usa solo las últimas 12 h de lecturas (`ANOMALY_BASELINE_HOURS`).
+
+La API reutiliza un pool de conexiones a la base (`DB_POOL_MAX`, 6 por defecto) para no agotar el límite de 15 conexiones del Session pooler de Supabase.
 
 **Límites:** es un prototipo estadístico, no un modelo entrenado ni validado con recorridos reales. En datos normales *simulados* el puntaje ≥ 4 salió en ~0.04 % de las lecturas y ≥ 6 en 0 de 200 000, pero con un vehículo real (baches, frenados, curvas) hay que recalibrar los umbrales. Una anomalía indica un cambio, no una falla. El siguiente paso natural es reemplazarlo por un modelo (por ejemplo Isolation Forest) entrenado con recorridos reales.
 

@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 from . import anomaly
@@ -25,6 +26,7 @@ logging.basicConfig(level=logging.INFO)
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
 ONLINE_SECONDS = int(os.getenv("ONLINE_SECONDS", "15"))
+POOL_MAX = int(os.getenv("DB_POOL_MAX", "6"))  # por debajo del límite del pooler de Supabase (15)
 
 SensorType = Literal[
     "temperature", "distance", "gas",
@@ -85,12 +87,33 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     return JSONResponse(status_code=422, content={"detail": errors})
 
 
+_pool: Optional[ConnectionPool] = None
+
+
+def get_pool() -> ConnectionPool:
+    """Pool de conexiones reutilizables. Abrir una conexión nueva a Supabase en cada petición
+    tardaba ~2 s y, con el panel consultando cada 3 s, agotaba el límite del pooler (15)."""
+    global _pool
+    if _pool is None:
+        _pool = ConnectionPool(
+            DATABASE_URL,
+            min_size=1,
+            max_size=POOL_MAX,
+            timeout=8,            # espera máxima por una conexión libre
+            max_idle=120,
+            check=ConnectionPool.check_connection,  # descarta conexiones que el pooler ya cerró
+            # prepare_threshold=None: compatible con el pooler de Supabase (modo transacción).
+            kwargs={"row_factory": dict_row, "connect_timeout": 5, "prepare_threshold": None},
+            open=False,
+        )
+        _pool.open(wait=False)
+    return _pool
+
+
 @contextmanager
 def db():
-    # prepare_threshold=None: compatible con el pooler de Supabase (modo transacción).
-    with psycopg.connect(
-        DATABASE_URL, row_factory=dict_row, connect_timeout=5, prepare_threshold=None
-    ) as conn:
+    # Confirma al salir (o revierte si hubo error) y devuelve la conexión al pool.
+    with get_pool().connection() as conn:
         yield conn
 
 
@@ -148,16 +171,18 @@ def insert_readings(device_code: str, items: list[ReadingItem], age_s: float = 0
                     "values (%s, %s, %s, %s, %s)",
                     [(device_id, trip_id, i.sensor_type, i.value, recorded_at) for i in items],
                 )
-            if age_s <= anomaly.RECENT_S:  # solo datos en vivo; los reenviados tras desconexión no alertan
-                try:
-                    # Savepoint: un fallo del detector nunca debe perder las lecturas ya guardadas.
-                    with conn.transaction():
-                        anomaly.check_live(conn, device_id, device_code, {i.sensor_type: i.value for i in items})
-                except Exception:
-                    log.exception("Fallo en la detección de anomalías")
     except psycopg.Error as exc:
         log.error("Error de base de datos: %s", exc)
         raise HTTPException(status_code=503, detail="Base de datos no disponible")
+    # Las lecturas ya están confirmadas. El detector corre en otra transacción, para no retener
+    # el bloqueo de la fila del dispositivo mientras calcula, y su fallo nunca pierde lecturas.
+    if age_s <= anomaly.RECENT_S:  # solo datos en vivo; los reenviados tras desconexión no alertan
+        try:
+            with db() as conn:
+                conn.execute("set local statement_timeout = '4s'")
+                anomaly.check_live(conn, device_id, device_code, {i.sensor_type: i.value for i in items})
+        except Exception:
+            log.exception("Fallo en la detección de anomalías")
     return len(items)
 
 
